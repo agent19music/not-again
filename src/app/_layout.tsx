@@ -3,6 +3,7 @@ import { GeistMono_400Regular } from '@expo-google-fonts/geist-mono';
 import { Inter_500Medium } from '@expo-google-fonts/inter';
 import { useFonts } from 'expo-font';
 import { DarkTheme, DefaultTheme, ThemeProvider } from 'expo-router';
+import Stack from 'expo-router/stack';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import * as SystemUI from 'expo-system-ui';
@@ -11,7 +12,6 @@ import { Platform, StyleSheet } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 
-import AppTabs from '@/components/app-tabs';
 import { Toaster } from '@/components/toaster';
 import { Colors } from '@/constants/theme';
 import { useResolvedScheme } from '@/hooks/use-theme-mode';
@@ -23,7 +23,7 @@ import { startStreakWidgetSync } from '@/widgets/sync-streak-widget';
 
 SplashScreen.preventAutoHideAsync();
 
-export default function TabLayout() {
+export default function RootLayout() {
   const colorScheme = useResolvedScheme();
   const [fontsLoaded] = useFonts({
     Inter_500Medium,
@@ -61,7 +61,10 @@ export default function TabLayout() {
       <KeyboardProvider>
         <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
           <StatusBar style={colorScheme === 'dark' ? 'light' : 'dark'} />
-          <AppTabs />
+          <Stack screenOptions={{ headerShown: false }}>
+            <Stack.Screen name="(tabs)" />
+            <Stack.Screen name="settings" />
+          </Stack>
           <Toaster />
         </ThemeProvider>
       </KeyboardProvider>

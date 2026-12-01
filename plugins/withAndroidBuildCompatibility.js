@@ -20,11 +20,16 @@ module.exports = function withAndroidBuildCompatibility(config) {
   });
 
   config = withGradleProperties(config, (config) => {
-    for (const key of ['android.builtInKotlin', 'android.newDsl']) {
+    const properties = {
+      'android.builtInKotlin': 'false',
+      'android.newDsl': 'false',
+      reactNativeArchitectures: 'arm64-v8a',
+    };
+    for (const [key, value] of Object.entries(properties)) {
       config.modResults = config.modResults.filter(
         (entry) => entry.type !== 'property' || entry.key !== key,
       );
-      config.modResults.push({ type: 'property', key, value: 'false' });
+      config.modResults.push({ type: 'property', key, value });
     }
     return config;
   });
