@@ -1,5 +1,6 @@
 export type CopyContext = {
   hours?: number;
+  hourCount?: string;
   days?: number;
   streakLabel?: string;
   site?: string;
@@ -29,4 +30,17 @@ export function formatStreakLabel(elapsedMs: number): string {
   const weeks = Math.floor(days / 7);
   if (weeks < 8) return `${weeks}w`;
   return `${Math.floor(days / 30)}mo`;
+}
+
+/** Compute scheduled streak copy at delivery time, not when the app was opened. */
+export function streakCopyContext(lastOccurredAt: number | null, fireAt: number): CopyContext {
+  if (lastOccurredAt == null) return {};
+  const elapsed = Math.max(0, fireAt - lastOccurredAt);
+  const hours = Math.floor(elapsed / 3_600_000);
+  return {
+    hours,
+    hourCount: `${hours} ${hours === 1 ? 'hour' : 'hours'}`,
+    days: Math.floor(elapsed / 86_400_000),
+    streakLabel: formatStreakLabel(elapsed),
+  };
 }

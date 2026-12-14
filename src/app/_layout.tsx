@@ -45,7 +45,9 @@ export default function RootLayout() {
     void (async () => {
       await initNotificationEngine();
       await registerBackgroundReconcile();
-    })();
+    })().catch((error) => {
+      console.warn('Could not start reminders', error);
+    });
     return stopWidgetSync;
   }, [fontsLoaded]);
 

@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { ContributionGrid } from '@/components/contribution-grid';
 import { PeriodToggle } from '@/components/period-toggle';
 import { RankList } from '@/components/rank-list';
 import SafeText from '@/components/safe-text';
@@ -12,6 +13,11 @@ import { Spacing } from '@/constants/theme';
 import { useGoonEntries } from '@/hooks/use-goon-entries';
 import { useNow } from '@/hooks/use-now';
 import { useTheme } from '@/hooks/use-theme';
+import {
+  buildContributionGrid,
+  countByLocalDay,
+  gridRangeForPeriod,
+} from '@/lib/contribution';
 import {
   computeDigest,
   computeWeekStats,
@@ -45,6 +51,14 @@ export default function StatsScreen() {
     period === 'week'
       ? digest.thisWeek
       : computeWeekStats(entries, rangeForPeriod(period, entries, now), now);
+  const contribution = useMemo(() => {
+    if (period === 'week') return null;
+    const counts = countByLocalDay(entries);
+    return buildContributionGrid(gridRangeForPeriod(period, entries, now), counts);
+  }, [period, entries, now]);
+
+  const gridTitle =
+    period === 'month' ? 'This month' : period === 'year' ? 'This year' : 'Last 12 months';
 
   return (
     <SafeAreaView style={[styles.safeArea, { backgroundColor: colors.background }]} edges={['top']}>
@@ -53,7 +67,7 @@ export default function StatsScreen() {
 
         {entries.length === 0 ? (
           <SafeText variant="body" color="textSecondary">
-            Once you log a goon, your weekly digest and patterns will show up here.
+            Once you log a goon, your weekly, monthly, and yearly patterns will show up here.
           </SafeText>
         ) : (
           <>
@@ -84,6 +98,8 @@ export default function StatsScreen() {
                 </SafeText>
                 <WeekBars byDay={periodStats.byDay} />
               </View>
+            ) : contribution ? (
+              <ContributionGrid grid={contribution} title={gridTitle} />
             ) : null}
 
             <RankList title="Common sites" items={periodStats.topSites.slice(0, 6)} />

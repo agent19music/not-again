@@ -72,10 +72,18 @@ export function ensureHydrated() {
   return hydrating;
 }
 
-export async function setPrefs(patch: Partial<NotifPrefs>) {
-  prefs = mergePrefs({ ...prefs, ...patch, families: { ...prefs.families, ...patch.families } });
-  emit();
-  await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
+let writing: Promise<void> = Promise.resolve();
+
+export function setPrefs(patch: Partial<NotifPrefs>) {
+  const write = writing.then(async () => {
+    await ensureHydrated();
+    const next = mergePrefs({ ...prefs, ...patch, families: { ...prefs.families, ...patch.families } });
+    await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    prefs = next;
+    emit();
+  });
+  writing = write.catch(() => {});
+  return write;
 }
 
 export async function setFamilyEnabled(family: FamilyId, enabled: boolean) {
