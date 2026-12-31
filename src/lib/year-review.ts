@@ -1,8 +1,9 @@
 import type { GoonEntry } from './goon-store';
 
-type Gap = { days: number; start: Date; end: Date };
+type Entry = Pick<GoonEntry, 'occurredAt' | 'site' | 'subject'>;
+export const DAY = 86_400_000;
 
-export function reviewYears(entries: Pick<GoonEntry, 'occurredAt'>[], now: number) {
+export function reviewYears(entries: Entry[], now: number) {
   const years = new Set<number>();
   for (const { occurredAt } of entries) {
     if (occurredAt <= now) years.add(new Date(occurredAt).getFullYear());
@@ -10,31 +11,47 @@ export function reviewYears(entries: Pick<GoonEntry, 'occurredAt'>[], now: numbe
   return [...years].sort((a, b) => b - a);
 }
 
-/** Walk local calendar dates so daylight saving changes don't add or remove days. */
-export function yearReview(entries: Pick<GoonEntry, 'occurredAt'>[], year: number, now: number) {
-  const months = Array.from({ length: 12 }, () => new Set<number>());
-  for (const { occurredAt } of entries) {
+/** Bucket by local time, but measure streaks by elapsed time, including DST. */
+export function yearReview(entries: Entry[], year: number, now: number) {
+  const start = +new Date(year, 0, 1);
+  const end = +new Date(year + 1, 0, 1);
+  const records = entries.filter(({ occurredAt: t }) => t >= start && t < end && t <= now)
+    .sort((a, b) => a.occurredAt - b.occurredAt);
+  const weekdays = Array<number>(7).fill(0);
+  const hours = Array<number>(24).fill(0);
+  const completed: number[] = [];
+  records.forEach(({ occurredAt }, i) => {
     const date = new Date(occurredAt);
-    if (occurredAt <= now && date.getFullYear() === year) {
-      months[date.getMonth()].add(date.getDate());
-    }
-  }
+    weekdays[(date.getDay() + 6) % 7]++;
+    hours[date.getHours()]++;
+    if (i) completed.push(occurredAt - records[i - 1].occurredAt);
+  });
 
-  let count = 0;
-  let gap: Gap | undefined;
-  let pending: Gap | undefined;
-  // Only describe a gap when there's an entry on both sides.
-  for (const day = new Date(year, 0, 1); day.getFullYear() === year && +day <= now;
-    day.setDate(day.getDate() + 1)) {
-    if (months[day.getMonth()].has(day.getDate())) {
-      count++;
-      if (pending && pending.days > (gap?.days ?? 0)) gap = pending;
-      pending = undefined;
-    } else if (count) {
-      pending ??= { days: 0, start: new Date(day), end: new Date(day) };
-      pending.days++;
-      pending.end = new Date(day);
-    }
+  // Exclude the open interval and both year boundaries from the average.
+  completed.sort((a, b) => a - b);
+  const n = completed.length;
+  const mean = n ? completed.reduce((sum, value) => sum + value, 0) / n : null;
+  const median = n ? (completed[Math.floor((n - 1) / 2)] + completed[Math.floor(n / 2)]) / 2 : null;
+  const runs = [...completed];
+  if (records.length) {
+    if (entries.some(e => e.occurredAt < start)) runs.push(records[0].occurredAt - start);
+    runs.push(Math.min(end, now) - records[records.length - 1].occurredAt);
   }
-  return { months, count, gap };
+  const best = runs.reduce((max, run) => Math.max(max, run), 0);
+  const milestone = [7, 3, 1].find(days => best >= days * DAY) ?? 0;
+  const repeats = milestone ? runs.filter(run => run >= milestone * DAY).length : 0;
+  return { year, records, weekdays, hours, best, milestone, repeats, mean, median };
+}
+
+export type Review = ReturnType<typeof yearReview>;
+
+/** Only a public-looking hostname can leave the app after opt-in. Never send a path or a person. */
+export function faviconDomain(label: string) {
+  const name = label.trim().toLowerCase().replace(/^https?:\/\//, '').split(/[/?#]/)[0].replace(/^www\./, '');
+  if (name === 'twitter' || name === 'twitter.com') return 'x.com';
+  if (/^(reddit|youtube|x|instagram|tiktok|facebook|tumblr|pinterest|twitch|snapchat)$/.test(name)) {
+    return name === 'twitch' ? 'twitch.tv' : name + '.com';
+  }
+  if (name.length > 253 || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/.test(name)) return null;
+  return /\.(local|internal|localhost|home|lan|onion|test|invalid)$/.test(name) ? null : name;
 }

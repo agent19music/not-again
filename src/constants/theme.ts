@@ -145,6 +145,9 @@ export const Fonts = {
  * Headings/display use Inter; body copy and chrome use Geist.
  */
 export const Typography = {
+  reviewTitle: { fontSize: 32, lineHeight: 39, letterSpacing: -1.08, fontFamily: Fonts.heading },
+  reviewBody:  { fontSize: 16, lineHeight: 23, letterSpacing: -0.1, fontFamily: Fonts.body },
+  reviewLabel: { fontSize: 14, lineHeight: 20, letterSpacing: -0.08, fontFamily: Fonts.emphasis },
   wordmark:   { fontSize: 64, lineHeight: 70, letterSpacing: -4.0, fontFamily: Fonts.heading },
   display:    { fontSize: 40, lineHeight: 46, letterSpacing: -1.2, fontFamily: Fonts.heading },
   title:      { fontSize: 28, lineHeight: 34, letterSpacing: -0.6, fontFamily: Fonts.heading },
