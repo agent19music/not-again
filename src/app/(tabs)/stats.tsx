@@ -9,6 +9,7 @@ import SafeText from '@/components/safe-text';
 import { ScreenHeader } from '@/components/screen-header';
 import { StatTile } from '@/components/stat-tile';
 import { WeekBars } from '@/components/week-bars';
+import { YearInReview } from '@/components/year-in-review';
 import { Spacing } from '@/constants/theme';
 import { useGoonEntries } from '@/hooks/use-goon-entries';
 import { useNow } from '@/hooks/use-now';
@@ -71,6 +72,8 @@ export default function StatsScreen() {
           </SafeText>
         ) : (
           <>
+            <YearInReview entries={entries} now={now} />
+
             <PeriodToggle value={period} onChange={setPeriod} />
 
             <View style={styles.tileRow}>
