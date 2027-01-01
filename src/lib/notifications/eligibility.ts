@@ -117,7 +117,12 @@ export function isFamilyEligible(family: FamilyId, ctx: EligibilityContext): boo
     case 'hydrate_standalone':
     case 'move_standalone':
     case 'identity':
+    case 'dev_checkin':
+    case 'dev_banter':
       return true;
+
+    case 'streak_tease':
+      return last != null && ctx.now - last.occurredAt >= 3_600_000;
 
     case 'comeback': {
       if (!last) return false;
@@ -146,7 +151,7 @@ export function isFamilyEligible(family: FamilyId, ctx: EligibilityContext): boo
     case 'congrats': {
       if (digest.currentGapMs == null || digest.longestGapMs == null) return false;
       // Eligible when current gap is approaching / at longest (planner uses milestones mostly)
-      return digest.currentGapMs >= 24 * 3_600_000;
+      return digest.currentGapMs >= 24 * 3_600_000 && digest.currentGapMs > digest.longestGapMs;
     }
 
     case 'streak_milestone':

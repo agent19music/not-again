@@ -68,8 +68,23 @@ export function ensureHydrated() {
   return hydrating;
 }
 
+/** Scheduled delivery is inferred when Android delivered while JS was asleep. */
+export function recentHistory(now = Date.now()): FiredRecord[] {
+  const byId = new Map(state.recentFired.map((record) => [
+    record.clientId ?? `${record.templateId}:${record.firedAt}`, record,
+  ]));
+  for (const item of state.planned) {
+    if (!item.osId || item.fireAt > now || byId.has(item.clientId)) continue;
+    byId.set(item.clientId, {
+      clientId: item.clientId, kind: item.kind,
+      templateId: item.templateId, family: item.family, firedAt: item.fireAt,
+    });
+  }
+  return [...byId.values()].sort((a, b) => b.firedAt - a.firedAt).slice(0, MAX_RECENT);
+}
+
 export async function setPlanned(planned: PlannedNotification[]) {
-  state = { ...state, planned, lastReplanAt: Date.now() };
+  state = { ...state, recentFired: recentHistory(), planned, lastReplanAt: Date.now() };
   emit();
   await persist();
 }
@@ -90,7 +105,9 @@ export async function removePlannedByIds(ids: string[]) {
 }
 
 export async function markFired(record: FiredRecord) {
-  const recentFired = [record, ...state.recentFired].slice(0, MAX_RECENT);
+  const recentFired = [record, ...recentHistory().filter((previous) =>
+    !record.clientId || previous.clientId !== record.clientId
+  )].slice(0, MAX_RECENT);
   state = { ...state, recentFired };
   emit();
   await persist();
@@ -104,7 +121,7 @@ export async function touchAppOpen() {
 
 export function recentTemplateIds(withinMs: number, now = Date.now()): Set<string> {
   const ids = new Set<string>();
-  for (const r of state.recentFired) {
+  for (const r of recentHistory(now)) {
     if (now - r.firedAt <= withinMs) ids.add(r.templateId);
   }
   // Also treat still-scheduled future items as "used" for anti-echo today
@@ -119,7 +136,7 @@ export function recentFamiliesToday(now = Date.now()): Set<string> {
   start.setHours(0, 0, 0, 0);
   const startMs = start.getTime();
   const families = new Set<string>();
-  for (const r of state.recentFired) {
+  for (const r of recentHistory(now)) {
     if (r.firedAt >= startMs) families.add(r.family);
   }
   for (const p of state.planned) {

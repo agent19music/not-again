@@ -18,7 +18,10 @@ export type FamilyId =
   | 'congrats'
   | 'hydrate_standalone'
   | 'move_standalone'
-  | 'identity';
+  | 'identity'
+  | 'dev_checkin'
+  | 'dev_banter'
+  | 'streak_tease';
 
 export type ChannelId = 'care' | 'milestones' | 'chains' | 'quotes';
 
@@ -62,6 +65,8 @@ export type NotifPrefs = {
 };
 
 export type FiredRecord = {
+  clientId?: string;
+  kind?: NotifKind;
   templateId: string;
   family: FamilyId;
   firedAt: number;
@@ -94,6 +99,9 @@ export const ALL_FAMILIES: FamilyId[] = [
   'hydrate_standalone',
   'move_standalone',
   'identity',
+  'dev_checkin',
+  'dev_banter',
+  'streak_tease',
 ];
 
 export const FAMILY_CHANNEL: Record<FamilyId, ChannelId> = {
@@ -115,33 +123,44 @@ export const FAMILY_CHANNEL: Record<FamilyId, ChannelId> = {
   hydrate_standalone: 'care',
   move_standalone: 'care',
   identity: 'care',
+  dev_checkin: 'care',
+  dev_banter: 'care',
+  streak_tease: 'care',
 };
 
 export const FAMILY_LABELS: Record<FamilyId, string> = {
   morning_checkin: 'Morning check-in',
-  midday_anchor: 'Midday anchor',
+  midday_anchor: 'Afternoon check-ins',
   evening_winddown: 'Evening wind-down',
   streak_milestone: 'Streak milestones',
-  comeback: 'Comeback',
-  post_log_encourage: 'After log: encourage',
-  post_log_hydrate: 'After log: hydrate',
-  post_log_walk: 'After log: walk',
-  post_log_reset: 'After log: reset',
-  urge_surf: 'Urge surf',
-  pattern_mirror: 'Pattern mirror',
+  comeback: 'Next-day check-ins',
+  post_log_encourage: 'A check-in after logging',
+  post_log_hydrate: 'A water reminder after logging',
+  post_log_walk: 'A walk after logging',
+  post_log_reset: 'A later check-in',
+  urge_surf: 'Reminders around familiar times',
+  pattern_mirror: 'Patterns in my log',
   quote: 'Quotes',
-  absence_nudge: 'Absence nudge',
-  weekly_digest_tease: 'Weekly digest tease',
-  congrats: 'Congrats',
-  hydrate_standalone: 'Hydrate',
-  move_standalone: 'Move',
-  identity: 'Identity',
+  absence_nudge: 'Remind me to check in',
+  weekly_digest_tease: 'Weekly recap',
+  congrats: 'Personal bests',
+  hydrate_standalone: 'Water reminders',
+  move_standalone: 'Breaks and movement',
+  identity: 'Encouragement',
+  dev_checkin: 'Shipping encouragement',
+  dev_banter: 'Dev jokes',
+  streak_tease: 'Cheeky streak praise',
 };
 
 /** Family groups for Settings UI */
-export const FAMILY_GROUPS: { title: string; families: FamilyId[] }[] = [
+export const FAMILY_GROUPS: { title: string; description?: string; families: FamilyId[] }[] = [
   {
-    title: 'Care',
+    title: 'Dev life and streak banter',
+    description: 'Dev check-ins at random daytime hours, plus ironic streak praise. Yes, including good boy messages.',
+    families: ['dev_checkin', 'dev_banter', 'streak_tease'],
+  },
+  {
+    title: 'Everyday reminders',
     families: [
       'morning_checkin',
       'midday_anchor',
@@ -161,7 +180,7 @@ export const FAMILY_GROUPS: { title: string; families: FamilyId[] }[] = [
     families: ['streak_milestone', 'congrats'],
   },
   {
-    title: 'Chains',
+    title: 'After I log',
     families: ['post_log_encourage', 'post_log_hydrate', 'post_log_walk', 'post_log_reset'],
   },
   {

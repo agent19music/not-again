@@ -32,12 +32,13 @@ async function scheduleOne(item: PlannedNotification): Promise<PlannedNotificati
         kind: item.kind,
       },
       ...(Platform.OS === 'android'
-        ? { channelId: item.channelId, color: '#FB7D55' }
+        ? { color: '#FB7D55' }
         : {}),
     },
     trigger: {
       type: Notifications.SchedulableTriggerInputTypes.DATE,
       date: new Date(item.fireAt),
+      ...(Platform.OS === 'android' ? { channelId: item.channelId } : {}),
     },
   });
 
@@ -45,25 +46,28 @@ async function scheduleOne(item: PlannedNotification): Promise<PlannedNotificati
 }
 
 /** Cancel engine-managed schedules and register the full next set. */
-export async function applySchedule(next: PlannedNotification[]): Promise<PlannedNotification[]> {
-  if (Platform.OS === 'web') return next;
+export async function applySchedule(next: PlannedNotification[]): Promise<{
+  scheduled: PlannedNotification[];
+  failedCount: number;
+}> {
+  if (Platform.OS === 'web') return { scheduled: next, failedCount: 0 };
 
   await ensureChannels();
   await cancelByPrefix('plan:');
   await cancelByPrefix('chain:');
   await cancelByPrefix('mile:');
-  await cancelByPrefix('test:');
 
   const scheduled: PlannedNotification[] = [];
+  let failedCount = 0;
   for (const item of next) {
     if (item.fireAt <= Date.now() + 2_000) continue;
     try {
       scheduled.push(await scheduleOne(item));
     } catch {
-      // continue
+      failedCount += 1;
     }
   }
-  return scheduled;
+  return { scheduled, failedCount };
 }
 
 export async function scheduleAdditional(
@@ -92,12 +96,13 @@ export async function scheduleTestInSeconds(seconds = 5): Promise<string | null>
       body: 'Yep. Notifications work.',
       sound: true,
       data: { clientId: 'test:manual', family: 'identity', kind: 'test' },
-      ...(Platform.OS === 'android' ? { channelId: 'care', color: '#FB7D55' } : {}),
+      ...(Platform.OS === 'android' ? { color: '#FB7D55' } : {}),
     },
     trigger: {
       type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,
       seconds: Math.max(1, seconds),
       repeats: false,
+      ...(Platform.OS === 'android' ? { channelId: 'care' } : {}),
     },
   });
 }

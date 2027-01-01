@@ -30,17 +30,17 @@ type TabBarRenderProps = {
     index: number;
     routes: { key: string; name: string }[];
   };
-  navigation: {
+  emitter: {
     emit: (event: {
       type: string;
       target?: string;
       canPreventDefault?: boolean;
     }) => { defaultPrevented: boolean };
-    navigate: (name: string) => void;
   };
+  navigateToTab: (routeKey: string) => void;
 };
 
-function FloatingTabBar({ state, navigation }: TabBarRenderProps) {
+function FloatingTabBar({ state, emitter, navigateToTab }: TabBarRenderProps) {
   const colors = useTheme();
   const scheme = useResolvedScheme();
   const insets = useSafeAreaInsets();
@@ -59,33 +59,30 @@ function FloatingTabBar({ state, navigation }: TabBarRenderProps) {
             pointerEvents="none"
             style={[StyleSheet.absoluteFill, { backgroundColor: colors.surface, opacity: 0.7 }]}
           />
-          {state.routes
-            .map((route, index) => ({ route, index }))
-            .filter(({ route }) => route.name !== 'settings')
-            .map(({ route, index }) => {
-              const isFocused = state.index === index;
-              const color = isFocused ? colors.accent : colors.textMuted;
+          {state.routes.map((route, index) => {
+            const isFocused = state.index === index;
+            const color = isFocused ? colors.accent : colors.textMuted;
 
-              const onPress = () => {
-                const event = navigation.emit({
-                  type: 'tabPress',
-                  target: route.key,
-                  canPreventDefault: true,
-                });
-                if (!isFocused && !event.defaultPrevented) {
-                  navigation.navigate(route.name);
-                }
-              };
+            const onPress = () => {
+              const event = emitter.emit({
+                type: 'tabPress',
+                target: route.key,
+                canPreventDefault: true,
+              });
+              if (!isFocused && !event.defaultPrevented) {
+                navigateToTab(route.key);
+              }
+            };
 
-              return (
-                <Pressable
-                  key={route.key}
-                  onPress={onPress}
-                  style={({ pressed }) => [styles.tab, pressed && styles.tabPressed]}>
-                  <TabIcon name={route.name} isFocused={isFocused} color={color} />
-                </Pressable>
-              );
-            })}
+            return (
+              <Pressable
+                key={route.key}
+                onPress={onPress}
+                style={({ pressed }) => [styles.tab, pressed && styles.tabPressed]}>
+                <TabIcon name={route.name} isFocused={isFocused} color={color} />
+              </Pressable>
+            );
+          })}
         </View>
       </View>
     </>
@@ -99,7 +96,6 @@ export default function AppTabs() {
       screenOptions={{ headerShown: false }}>
       <Tabs.Screen name="index" />
       <Tabs.Screen name="stats" />
-      <Tabs.Screen name="settings" options={{ href: null }} />
     </Tabs>
   );
 }

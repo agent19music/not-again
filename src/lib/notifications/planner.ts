@@ -2,10 +2,11 @@ import { computeDigest, startOfDay, DAY_MS } from '@/lib/digest';
 import type { GoonEntry } from '@/lib/goon-store';
 import { templatesFor } from '@/lib/notifications/content/banks';
 import { resolveQuotes } from '@/lib/notifications/content/quotes';
-import { formatStreakLabel, interpolate } from '@/lib/notifications/copy';
+import { streakCopyContext, interpolate } from '@/lib/notifications/copy';
 import {
   buildDayWindows,
   isFamilyEligible,
+  isInQuietHours,
   riskHours,
   type EligibilityContext,
 } from '@/lib/notifications/eligibility';
@@ -17,6 +18,7 @@ import type {
   Template,
 } from '@/lib/notifications/types';
 import { FAMILY_CHANNEL } from '@/lib/notifications/types';
+import { hashSeed, seededRandom, pickTemplate, hourlySlots } from '@/lib/notifications/selection';
 
 const WEEK_MS = 7 * DAY_MS;
 const MIN_SPACING_MS = 90 * 60_000;
@@ -35,6 +37,9 @@ const PLANNED_FAMILIES: FamilyId[] = [
   'hydrate_standalone',
   'move_standalone',
   'identity',
+  'dev_checkin',
+  'dev_banter',
+  'streak_tease',
 ];
 
 const FAMILY_WEIGHT: Partial<Record<FamilyId, number>> = {
@@ -51,6 +56,9 @@ const FAMILY_WEIGHT: Partial<Record<FamilyId, number>> = {
   hydrate_standalone: 2,
   move_standalone: 2,
   identity: 2,
+  dev_checkin: 8,
+  dev_banter: 5,
+  streak_tease: 5,
 };
 
 function dayKey(ts: number) {
@@ -58,54 +66,13 @@ function dayKey(ts: number) {
   return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
 }
 
-/** Seeded mulberry32 */
-function rng(seed: number) {
-  let a = seed >>> 0;
-  return () => {
-    a |= 0;
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-function hashSeed(parts: string[]): number {
-  let h = 2166136261;
-  const s = parts.join('|');
-  for (let i = 0; i < s.length; i += 1) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
-}
-
-function pickTemplate(
-  family: FamilyId,
-  forbidden: Set<string>,
-  random: () => number
-): Template | null {
-  const pool = templatesFor(family).filter((t) => !forbidden.has(t.id));
-  if (pool.length === 0) {
-    const fallback = templatesFor(family);
-    if (fallback.length === 0) return null;
-    return fallback[Math.floor(random() * fallback.length)];
-  }
-  const total = pool.reduce((sum, t) => sum + (t.weight ?? 1), 0);
-  let r = random() * total;
-  for (const t of pool) {
-    r -= t.weight ?? 1;
-    if (r <= 0) return t;
-  }
-  return pool[pool.length - 1];
-}
-
 function slotForFamily(
   family: FamilyId,
   windows: ReturnType<typeof buildDayWindows>,
   random: () => number,
   entries: GoonEntry[],
-  now: number
+  now: number,
+  existingTimes: number[]
 ): number | null {
   const jitter = (range: [number, number]) => {
     const [a, b] = range;
@@ -114,6 +81,12 @@ function slotForFamily(
   };
 
   switch (family) {
+    case 'dev_checkin':
+    case 'dev_banter': {
+      const slots = hourlySlots(windows.daytime[0], windows.daytime[1], now + 60_000)
+        .filter((time) => fitsSpacing(time, existingTimes));
+      return slots.length ? slots[Math.floor(random() * slots.length)] : null;
+    }
     case 'morning_checkin':
     case 'comeback':
       return jitter(windows.morning);
@@ -144,20 +117,18 @@ function slotForFamily(
 }
 
 function buildCopy(
-  family: FamilyId,
   template: Template,
   entries: GoonEntry[],
   prefs: NotifPrefs,
-  now: number
+  fireAt: number,
+  random: () => number
 ) {
-  const digest = computeDigest(entries, now);
+  const digest = computeDigest(entries, fireAt);
   const last = entries[0];
   const quotes = resolveQuotes(prefs.quotes);
-  const quote = quotes[Math.floor(Math.abs(now) % quotes.length)] ?? quotes[0];
+  const quote = quotes[Math.floor(random() * quotes.length)] ?? quotes[0];
   const ctx = {
-    streakLabel: digest.currentGapMs != null ? formatStreakLabel(digest.currentGapMs) : '',
-    hours: digest.currentGapMs != null ? Math.floor(digest.currentGapMs / 3_600_000) : 0,
-    days: digest.currentGapMs != null ? Math.floor(digest.currentGapMs / DAY_MS) : 0,
+    ...streakCopyContext(last?.occurredAt ?? null, fireAt),
     site: digest.thisWeek.topSites[0]?.label ?? last?.site ?? '',
     subject: digest.thisWeek.topSubjects[0]?.label ?? last?.subject ?? '',
     count: digest.thisWeek.count,
@@ -179,15 +150,23 @@ function planOneDay(
   prefs: NotifPrefs,
   installSalt: string,
   now: number,
-  lastAppOpenAt: number
+  lastAppOpenAt: number,
+  forbidden: Set<string>
 ): PlannedNotification[] {
   const windows = buildDayWindows(dayStart, prefs);
-  const random = rng(hashSeed([installSalt, dayKey(dayStart), 'plan']));
-  const forbidden = planStore.recentTemplateIds(WEEK_MS, now);
+  const random = seededRandom(hashSeed([installSalt, dayKey(dayStart), 'plan']));
   const usedFamilies = new Set<FamilyId>();
 
   const ctx: EligibilityContext = { now: Math.max(now, dayStart), entries, prefs, lastAppOpenAt };
-  const eligible = PLANNED_FAMILIES.filter((f) => isFamilyEligible(f, ctx));
+  const deliveredToday = planStore.recentHistory(now).filter((item) =>
+    item.firedAt >= dayStart && item.firedAt < dayStart + DAY_MS
+  );
+  const deliveredFamilies = new Set(deliveredToday.filter((item) =>
+    item.kind === 'planned' || item.clientId?.startsWith('plan:')
+  ).map((item) => item.family));
+  const eligible = PLANNED_FAMILIES.filter((family) =>
+    !deliveredFamilies.has(family) && isFamilyEligible(family, ctx)
+  );
 
   const target = Math.min(
     prefs.dailyMax,
@@ -214,42 +193,30 @@ function planOneDay(
     if (idx >= 0) pool.splice(idx, 1);
   }
 
-  // Floor: ensure at least dailyMin
-  while (picked.length < prefs.dailyMin) {
-    const fallback: FamilyId = random() > 0.5 ? 'quote' : 'identity';
-    if (!picked.includes(fallback) && prefs.families[fallback] !== false) {
-      picked.push(fallback);
-    } else if (!picked.includes('quote')) {
-      picked.push('quote');
-    } else {
-      break;
-    }
-  }
-
-  const fireTimes: number[] = [];
+  const fireTimes: number[] = deliveredToday.map((item) => item.firedAt);
   const out: PlannedNotification[] = [];
 
   for (const family of picked) {
     if (usedFamilies.has(family)) continue;
-    const template = pickTemplate(family, forbidden, random);
+    const template = pickTemplate(templatesFor(family), forbidden, random);
     if (!template) continue;
 
-    let fireAt = slotForFamily(family, windows, random, entries, now);
+    let fireAt = slotForFamily(family, windows, random, entries, now, fireTimes);
     if (fireAt == null) continue;
 
     // push forward if too soon / clash
     let guard = 0;
     while (
       guard < 8 &&
-      (fireAt < now + 60_000 || !fitsSpacing(fireAt, fireTimes) || fireAt > windows.daytime[1])
+      (fireAt < now + 60_000 || !fitsSpacing(fireAt, fireTimes) || fireAt >= windows.daytime[1])
     ) {
       fireAt += MIN_SPACING_MS * 0.5;
       guard += 1;
     }
-    if (fireAt < now + 60_000 || fireAt > windows.daytime[1]) continue;
-    if (!fitsSpacing(fireAt, fireTimes)) continue;
+    if (fireAt < now + 60_000 || fireAt >= windows.daytime[1]) continue;
+    if (!fitsSpacing(fireAt, fireTimes) || isInQuietHours(fireAt, prefs)) continue;
 
-    const copy = buildCopy(family, template, entries, prefs, now);
+    const copy = buildCopy(template, entries, prefs, fireAt, random);
     const clientId = `plan:${dayKey(dayStart)}:${family}`;
     out.push({
       clientId,
@@ -280,9 +247,10 @@ export function buildDailyPlan(
   const lastAppOpenAt = planStore.getSnapshot().lastAppOpenAt;
   const today = startOfDay(now);
   const tomorrow = today + DAY_MS;
+  const forbidden = planStore.recentTemplateIds(WEEK_MS, now);
   return [
-    ...planOneDay(today, entries, prefs, salt, now, lastAppOpenAt),
-    ...planOneDay(tomorrow, entries, prefs, salt, now, lastAppOpenAt),
+    ...planOneDay(today, entries, prefs, salt, now, lastAppOpenAt, forbidden),
+    ...planOneDay(tomorrow, entries, prefs, salt, now, lastAppOpenAt, forbidden),
   ];
 }
 

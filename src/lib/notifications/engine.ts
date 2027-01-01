@@ -1,13 +1,14 @@
 import * as Notifications from 'expo-notifications';
 import { AppState, Platform } from 'react-native';
 
-import { computeDigest, startOfDay, DAY_MS } from '@/lib/digest';
+import { computeDigest, DAY_MS } from '@/lib/digest';
 import type { GoonEntry } from '@/lib/goon-store';
 import * as goonStore from '@/lib/goon-store';
+import { toast } from '@/lib/toast';
 import { MILESTONE_OFFSETS, templatesFor, templateById } from '@/lib/notifications/content/banks';
-import { formatStreakLabel, interpolate } from '@/lib/notifications/copy';
+import { streakCopyContext, interpolate } from '@/lib/notifications/copy';
 import { respectQuietHours } from '@/lib/notifications/eligibility';
-import { buildDailyPlan, countPlannedForDay } from '@/lib/notifications/planner';
+import { buildDailyPlan } from '@/lib/notifications/planner';
 import * as planStore from '@/lib/notifications/plan-store';
 import * as prefsStore from '@/lib/notifications/prefs-store';
 import { ensureChannels } from '@/lib/notifications/channels';
@@ -18,6 +19,7 @@ import {
 import * as scheduler from '@/lib/notifications/scheduler';
 import type { FamilyId, PlannedNotification } from '@/lib/notifications/types';
 import { FAMILY_CHANNEL } from '@/lib/notifications/types';
+import { hashSeed, seededRandom, pickTemplate, limitReminderBudget } from '@/lib/notifications/selection';
 
 const CHAIN_PREFIX = 'chain:';
 const MILE_PREFIX = 'mile:';
@@ -25,6 +27,8 @@ const PLAN_PREFIX = 'plan:';
 
 let initialized = false;
 let replanning: Promise<void> | null = null;
+let replanRequested = false;
+let pendingLoggedEntry: GoonEntry | null = null;
 let appStateSub: { remove: () => void } | null = null;
 let receivedSub: Notifications.EventSubscription | null = null;
 let responseSub: Notifications.EventSubscription | null = null;
@@ -38,19 +42,23 @@ Notifications.setNotificationHandler({
   }),
 });
 
-function pickChainTemplate(family: FamilyId, index = 0) {
-  const list = templatesFor(family);
-  if (list.length === 0) return null;
-  return list[index % list.length];
+function chooseTemplate(family: FamilyId, seed: string, prefix?: string) {
+  const templates = templatesFor(family).filter((template) =>
+    !prefix || template.id === prefix || template.id.startsWith(`${prefix}.`)
+  );
+  return pickTemplate(
+    templates,
+    planStore.recentTemplateIds(7 * DAY_MS),
+    seededRandom(hashSeed([planStore.getSnapshot().installSalt, seed, family]))
+  );
 }
 
 function chainItem(
   family: FamilyId,
   fireAt: number,
-  entryId: string,
-  templateIndex = 0
+  entryId: string
 ): PlannedNotification | null {
-  const template = pickChainTemplate(family, templateIndex);
+  const template = chooseTemplate(family, entryId);
   if (!template) return null;
   return {
     clientId: `${CHAIN_PREFIX}${entryId}:${family}`,
@@ -65,64 +73,42 @@ function chainItem(
   };
 }
 
-/** Drop lowest-priority planned items on a day so chains fit under dailyMax. */
-function trimDayForChains(
-  planned: PlannedNotification[],
-  dayStart: number,
-  dailyMax: number,
-  chainCount: number
-): PlannedNotification[] {
-  const dayEnd = dayStart + DAY_MS;
-  const dayItems = planned.filter(
-    (p) => p.fireAt >= dayStart && p.fireAt < dayEnd && p.kind === 'planned'
-  );
-  const others = planned.filter((p) => !(p.fireAt >= dayStart && p.fireAt < dayEnd && p.kind === 'planned'));
-  const room = Math.max(0, dailyMax - chainCount);
-  const kept = dayItems
-    .slice()
-    .sort((a, b) => a.fireAt - b.fireAt)
-    .slice(0, room);
-  return [...others, ...kept];
-}
-
 function buildMilestones(
   lastOccurredAt: number,
   prefs: ReturnType<typeof prefsStore.getSnapshot>,
   now: number,
-  beatLongest: boolean
+  longestCompletedGap: number | null
 ): PlannedNotification[] {
   if (!prefs.enabled || prefs.families.streak_milestone === false) return [];
   const out: PlannedNotification[] = [];
 
   for (const mile of MILESTONE_OFFSETS) {
     const rawFire = lastOccurredAt + mile.offsetMs;
+    if (rawFire <= now) continue;
     const fireAt = respectQuietHours(rawFire, prefs, now);
     if (fireAt == null) continue;
 
     const useCongrats =
       mile.congrats &&
-      beatLongest &&
+      longestCompletedGap != null &&
+      mile.offsetMs > longestCompletedGap &&
       mile.offsetMs >= 24 * 3_600_000 &&
       prefs.families.congrats !== false;
 
     const family: FamilyId = useCongrats ? 'congrats' : 'streak_milestone';
     if (prefs.families[family] === false) continue;
 
-    const templateId = useCongrats
-      ? templatesFor('congrats')[0]?.id
-      : `streak_milestone.${mile.templateSuffix}`;
-    const template = templateId ? templateById(templateId) : undefined;
-    const fallback = templatesFor(family)[0];
-    const t = template ?? fallback;
+    const prefix = useCongrats ? undefined : `streak_milestone.${mile.templateSuffix}`;
+    const t = chooseTemplate(family, `${lastOccurredAt}:${mile.templateSuffix}`, prefix);
     if (!t) continue;
 
-    const streakLabel = formatStreakLabel(mile.offsetMs);
+    const context = streakCopyContext(lastOccurredAt, fireAt);
     out.push({
-      clientId: `${MILE_PREFIX}${mile.templateSuffix}`,
+      clientId: `${MILE_PREFIX}${lastOccurredAt}:${mile.templateSuffix}`,
       family,
       templateId: t.id,
-      title: interpolate(t.title, { streakLabel }),
-      body: interpolate(t.body, { streakLabel }),
+      title: interpolate(t.title, context),
+      body: interpolate(t.body, context),
       fireAt,
       channelId: FAMILY_CHANNEL[family],
       kind: 'milestone',
@@ -139,26 +125,31 @@ function buildChainsForEntry(
 ): PlannedNotification[] {
   if (!prefs.enabled || !prefs.chainAfterLog) return [];
 
-  const specs: { family: FamilyId; delayMs: number; required: boolean }[] = [
-    { family: 'post_log_encourage', delayMs: 60_000, required: true },
-    { family: 'post_log_walk', delayMs: 15 * 60_000, required: false },
-    { family: 'post_log_hydrate', delayMs: 60 * 60_000, required: true },
-    { family: 'post_log_reset', delayMs: 3 * 60 * 60_000, required: false },
+  const specs: { family: FamilyId; delayMs: number }[] = [
+    { family: 'post_log_encourage', delayMs: 60_000 },
+    { family: 'post_log_walk', delayMs: 15 * 60_000 },
+    { family: 'post_log_hydrate', delayMs: 60 * 60_000 },
+    { family: 'post_log_reset', delayMs: 3 * 60 * 60_000 },
   ];
 
+  const random = seededRandom(hashSeed([entry.id, 'follow-ups']));
+  const enabled = specs.filter((spec) => prefs.families[spec.family] !== false);
+  // Pick up to two enabled follow-ups; every enabled category gets a chance.
+  for (let index = enabled.length - 1; index > 0; index--) {
+    const other = Math.floor(random() * (index + 1));
+    [enabled[index], enabled[other]] = [enabled[other], enabled[index]];
+  }
   const chosen: PlannedNotification[] = [];
-  for (const spec of specs) {
+  for (const spec of enabled) {
     if (prefs.families[spec.family] === false) continue;
-    // Always take the two required; optionally walk if encourage+hydrate only would be 2
-    if (!spec.required) continue;
-    const fireAt = respectQuietHours(now + spec.delayMs, prefs, now);
+    const fireAt = respectQuietHours(entry.createdAt + spec.delayMs, prefs, now);
     if (fireAt == null) continue;
     const item = chainItem(spec.family, fireAt, entry.id);
     if (item) chosen.push(item);
   }
 
   // Cap at 2 chain notifications
-  return chosen.slice(0, 2);
+  return chosen.slice(0, 2).sort((a, b) => a.fireAt - b.fireAt);
 }
 
 async function composeAndApply(entries: GoonEntry[]) {
@@ -168,6 +159,7 @@ async function composeAndApply(entries: GoonEntry[]) {
   if (!prefs.enabled) {
     await scheduler.applySchedule([]);
     await planStore.setPlanned([]);
+    pendingLoggedEntry = null;
     return;
   }
 
@@ -178,48 +170,44 @@ async function composeAndApply(entries: GoonEntry[]) {
   const digest = computeDigest(entries, now);
   const last = entries[0];
 
-  let planned = buildDailyPlan(entries, prefs, now);
+  const planned = buildDailyPlan(entries, prefs, now);
 
   // Preserve existing future chains unless we're about to replace via onGoonLogged
-  const existingChains = planStore
+  const loggedEntry = pendingLoggedEntry;
+  const existingChains = loggedEntry && loggedEntry.id === last?.id
+    ? buildChainsForEntry(loggedEntry, prefs, now)
+    : planStore
     .getSnapshot()
-    .planned.filter((p) => p.kind === 'chain' && p.fireAt > now);
+    .planned.filter((p) =>
+      p.kind === 'chain' && p.fireAt > now && prefs.chainAfterLog &&
+      prefs.families[p.family] !== false && p.meta?.entryId === last?.id
+    ).flatMap((item) => {
+      // Replace old wording on pending follow-ups without moving their delivery time.
+      const template = templateById(item.templateId) ?? chooseTemplate(item.family, String(item.meta?.entryId));
+      if (!template) return [];
+      const fireAt = respectQuietHours(item.fireAt, prefs, now);
+      return fireAt == null ? [] : [{ ...item, fireAt, templateId: template.id, title: template.title, body: template.body }];
+    });
 
   const milestones = last
     ? buildMilestones(
         last.occurredAt,
         prefs,
         now,
-        digest.longestGapMs != null &&
-          digest.currentGapMs != null &&
-          digest.currentGapMs >= (digest.longestGapMs ?? 0) * 0.98
+        digest.longestGapMs
       )
     : [];
 
-  // Fit chains into daily budget
-  const dayStart = startOfDay(now);
-  const chainToday = existingChains.filter((c) => c.fireAt >= dayStart && c.fireAt < dayStart + DAY_MS);
-  planned = trimDayForChains(planned, dayStart, prefs.dailyMax, chainToday.length);
-
-  // Ensure floor of 1 planned-or-chain for today if somehow empty
-  const todayCount =
-    countPlannedForDay(planned, dayStart) +
-    chainToday.length +
-    milestones.filter((m) => m.fireAt >= dayStart && m.fireAt < dayStart + DAY_MS).length;
-  if (todayCount === 0 && prefs.enabled) {
-    const floor = buildDailyPlan(entries, { ...prefs, dailyMin: 1, dailyMax: 3 }, now).filter(
-      (p) => p.fireAt >= dayStart && p.fireAt < dayStart + DAY_MS
-    );
-    planned = [...planned, ...floor];
-  }
-
-  const next = [...planned, ...existingChains, ...milestones];
-  const scheduled = await scheduler.applySchedule(next);
+  const next = limitReminderBudget([...planned, ...existingChains, ...milestones], prefs.dailyMax, planStore.recentHistory(now));
+  const { scheduled, failedCount } = await scheduler.applySchedule(next);
   await planStore.setPlanned(scheduled);
+  if (failedCount > 0) throw new Error(`Could not schedule ${failedCount} reminders`);
+  if (pendingLoggedEntry === loggedEntry) pendingLoggedEntry = null;
 }
 
 export async function replan() {
   if (Platform.OS === 'web') return;
+  replanRequested = true;
   if (replanning) return replanning;
   replanning = (async () => {
     try {
@@ -227,7 +215,10 @@ export async function replan() {
       await planStore.ensureHydrated();
       await goonStore.ensureHydrated();
       await ensureChannels();
-      await composeAndApply(goonStore.getSnapshot());
+      while (replanRequested) {
+        replanRequested = false;
+        await composeAndApply(goonStore.getSnapshot());
+      }
     } finally {
       replanning = null;
     }
@@ -237,35 +228,9 @@ export async function replan() {
 
 export async function onGoonLogged(entry: GoonEntry) {
   if (Platform.OS === 'web') return;
-  await prefsStore.ensureHydrated();
-  await planStore.ensureHydrated();
-  const prefs = prefsStore.getSnapshot();
-  const now = Date.now();
-
-  // Drop old chains; schedule new ones for this log
-  await scheduler.cancelByPrefix(CHAIN_PREFIX);
-  const withoutChains = planStore.getSnapshot().planned.filter((p) => p.kind !== 'chain');
-  await planStore.setPlanned(withoutChains);
-
-  const chains = buildChainsForEntry(entry, prefs, now);
-  const dayStart = startOfDay(now);
-  let planned = withoutChains.filter((p) => p.kind === 'planned');
-  planned = trimDayForChains(planned, dayStart, prefs.dailyMax, chains.length);
-
-  const entries = goonStore.getSnapshot();
-  const digest = computeDigest(entries, now);
-  const milestones = buildMilestones(
-    entry.occurredAt,
-    prefs,
-    now,
-    digest.longestGapMs != null &&
-      digest.currentGapMs != null &&
-      digest.currentGapMs >= (digest.longestGapMs ?? 0) * 0.98
-  );
-
-  const next = [...planned, ...chains, ...milestones];
-  const scheduled = await scheduler.applySchedule(next);
-  await planStore.setPlanned(scheduled);
+  pendingLoggedEntry = entry;
+  // Entry changes and Settings changes use one serialized scheduling pipeline.
+  await replan();
 }
 
 export async function onEntriesChanged() {
@@ -293,9 +258,12 @@ export async function initNotificationEngine() {
   receivedSub = Notifications.addNotificationReceivedListener((notification) => {
     const data = notification.request.content.data;
     const templateId = typeof data?.templateId === 'string' ? data.templateId : '';
+    const clientId = typeof data?.clientId === 'string' ? data.clientId : undefined;
+    const planned = planStore.getSnapshot().planned.find((item) => item.clientId === clientId);
     const family = typeof data?.family === 'string' ? (data.family as FamilyId) : 'identity';
     if (templateId) {
-      void planStore.markFired({ templateId, family, firedAt: Date.now() });
+      void planStore.markFired({ clientId, kind: planned?.kind, templateId, family, firedAt: planned?.fireAt ?? Date.now() })
+        .catch((error) => console.warn('Could not save reminder history', error));
     }
   });
 
@@ -305,14 +273,14 @@ export async function initNotificationEngine() {
 
   appStateSub = AppState.addEventListener('change', (state) => {
     if (state === 'active') {
-      void planStore.touchAppOpen();
-      void replan();
+      void planStore.touchAppOpen().catch((error) => console.warn('Could not save app-open time', error));
+      void replan().catch((error) => console.warn('Could not refresh reminders', error));
     }
   });
 
   goonStore.setGoonMutationListener((event) => {
-    if (event.type === 'log') void onGoonLogged(event.entry);
-    else void onEntriesChanged();
+    const update = event.type === 'log' ? onGoonLogged(event.entry) : onEntriesChanged();
+    void update.catch(() => toast.error('Reminder update failed. Open Settings and try updating reminders again.'));
   });
 
   await replan();
