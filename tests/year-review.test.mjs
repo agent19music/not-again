@@ -41,6 +41,9 @@ test('no invented streak before tracking, calendar cutoff or fake averages', () 
 test('favicon lookup strips paths and rejects private labels and credentials', () => {
   assert.equal(faviconDomain('https://WWW.Example.com/private?q=test'), 'example.com');
   assert.equal(faviconDomain('Reddit'), 'reddit.com');
+  assert.equal(faviconDomain('IG'), 'instagram.com');
+  assert.equal(faviconDomain('youtu.be/watch'), 'youtube.com');
+  assert.equal(faviconDomain('telegram'), 'telegram.org');
   for (const label of ['private tag', '192.168.1.1', 'user@site.com', 'a.local', 'localhost']) {
     assert.equal(faviconDomain(label), null);
   }

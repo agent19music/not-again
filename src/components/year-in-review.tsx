@@ -1,17 +1,22 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ArrowRightIcon } from 'phosphor-react-native';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
-import Animated, { FadeIn, useReducedMotion } from 'react-native-reanimated';
+import Animated, { FadeInDown, useReducedMotion } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { ReviewArt, ReviewEmblem } from '@/components/review-art';
-import { ReviewRankings } from '@/components/review-rankings';
+import { prefetchPlaces, ReviewRankings } from '@/components/review-rankings';
 import SafeText from '@/components/safe-text';
+import { ShareSheet } from '@/components/share-sheet';
 import { Motion, Radius, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 import type { GoonEntry } from '@/lib/goon-store';
 import { story } from '@/lib/review-story';
 import { reviewYears, yearReview } from '@/lib/year-review';
+
+const completed = new Set<number>();
+const completionKey = (year: number) => 'gooned.review.completed.v1.' + year;
 
 export function YearInReview({ entries, now }: { entries: GoonEntry[]; now: number }) {
   const colors = useTheme();
@@ -51,22 +56,40 @@ function ReviewModal({ entries, year, now, years, select, close }: {
   const { width, height } = useWindowDimensions();
   const artWidth = Math.min(width, 390, Math.max(270, height * .49));
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
-  const [history, setHistory] = useState([0]);
-  const data = useMemo(() => yearReview(entries, year, now), [entries, year, now]);
+  const [history, setHistory] = useState<number[]>(() => completed.has(year) ? [8] : []);
+  useEffect(() => {
+    if (completed.has(year)) return;
+    let active = true;
+    void AsyncStorage.getItem(completionKey(year)).catch(() => null).then(value => {
+      if (!active) return;
+      if (value === '1') completed.add(year);
+      setHistory(value === '1' ? [8] : [0]);
+    });
+    return () => { active = false; };
+  }, [year]);
+  const [sharing, setSharing] = useState(false);
+  const [openedAt] = useState(now);
+  const data = useMemo(() => yearReview(entries, year, openedAt), [entries, year, openedAt]);
   const { steps, chapters, sites, people } = useMemo(() => story(data), [data]);
+  // Only the open recap preloads place icons, never Stats or the people list.
+  useEffect(() => { prefetchPlaces(sites); }, [sites]);
+  if (!history.length) return null;
   const step = history[history.length - 1];
   const index = steps.indexOf(step);
   const next = steps[index + 1];
   const [chapter, title, description, action] = chapters[step];
   const privateNext = next === 6 || next === 7;
-  const button = next == null ? 'Done' : next === 8 ? 'One last thing' :
+  const button = next == null ? 'Replay' : next === 8 ? 'One last thing' :
     next === 7 ? 'Show top people' : next === step + 1 ? action : 'Continue';
   const ranking = step === 6 || step === 7;
 
   function forward(target?: number) {
-    if (target == null) return close();
+    if (target === 8) {
+      completed.add(year);
+      void AsyncStorage.setItem(completionKey(year), '1').catch(() => {});
+    }
     scroll.current?.scrollTo({ y: 0, animated: false });
-    setHistory([...history, target]);
+    setHistory(target == null ? [0] : [...history, target]);
   }
   function back() {
     if (history.length === 1) return close();
@@ -81,9 +104,15 @@ function ReviewModal({ entries, year, now, years, select, close }: {
         <View style={styles.wrap}>
           <View style={styles.header}>
             <SafeText variant="headline">{year}</SafeText>
-            <Pressable accessibilityRole="button" onPress={close} style={styles.link}>
-              <SafeText variant="reviewBody" color="textSecondary">Close</SafeText>
-            </Pressable>
+            <View style={styles.headerActions}>
+              {step !== 8 && <Pressable accessibilityRole="button" accessibilityLabel="Share Year in Review"
+                onPress={() => setSharing(true)} style={styles.link}>
+                <SafeText variant="reviewBody" color="textSecondary">Share</SafeText>
+              </Pressable>}
+              <Pressable accessibilityRole="button" onPress={close} style={styles.link}>
+                <SafeText variant="reviewBody" color="textSecondary">Close</SafeText>
+              </Pressable>
+            </View>
           </View>
           <View style={styles.track} accessible accessibilityLabel={`Step ${index + 1} of ${steps.length}`}>
             {steps.map((id, i) => <View key={id} style={[styles.segment,
@@ -91,18 +120,18 @@ function ReviewModal({ entries, year, now, years, select, close }: {
           </View>
           <ScrollView ref={scroll} contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
             <View style={[styles.art, { minHeight: 348 * artWidth / 390 }]}>
-              <View style={ranking ? styles.hidden : styles.center}>
-                <ReviewArt step={step} data={data} width={artWidth} />
-              </View>
+              {!ranking && <View style={styles.center}>
+                <ReviewArt key={step} step={step} data={data} width={artWidth} />
+              </View>}
               {ranking && <ReviewRankings key={step} sites={step === 6} items={step === 6 ? sites : people} />}
             </View>
-            <Animated.View key={step} entering={reduce ? undefined : FadeIn.duration(Motion.timing.gentle)}
+            <Animated.View key={step} entering={reduce ? undefined : FadeInDown.duration(Motion.timing.gentle * 2)}
               style={styles.words} accessible accessibilityLiveRegion="polite">
               <SafeText variant="reviewLabel" color="accentSoftText" style={styles.text}>{chapter}</SafeText>
               <SafeText variant="reviewTitle" style={styles.text}>{title}</SafeText>
               <SafeText variant="reviewBody" color="textSecondary" style={styles.text}>{description}</SafeText>
             </Animated.View>
-            {step === 0 && years.length > 1 && (
+            {(step === 0 || step === 8) && years.length > 1 && (
               <View style={styles.years}>
                 {years.map(item => (
                   <Pressable key={item} accessibilityRole="button" accessibilityState={{ selected: item === year }}
@@ -116,19 +145,27 @@ function ReviewModal({ entries, year, now, years, select, close }: {
             )}
             <View style={styles.actions}>
               {privateNext && <Pressable accessibilityRole="button" style={styles.link} onPress={() => forward(8)}>
-                <SafeText color="textSecondary">{next === 6 && people.length ? 'Skip sites and people' : next === 6 ? 'Skip sites' : 'Skip people'}</SafeText>
+                <SafeText color="textSecondary">{next === 6 && people.length ? 'Skip places and people' : next === 6 ? 'Skip places' : 'Skip people'}</SafeText>
               </Pressable>}
+              {step === 8 && (
+                <Pressable accessibilityRole="button" style={({ pressed }) => [styles.primary,
+                  { backgroundColor: colors.neutralFill, opacity: pressed ? .8 : 1 }]} onPress={() => setSharing(true)}>
+                  <SafeText variant="headline" color="onNeutralFill">Share</SafeText>
+                </Pressable>
+              )}
               <Pressable accessibilityRole="button" style={({ pressed }) => [styles.primary,
-                { backgroundColor: colors.neutralFill, opacity: pressed ? .8 : 1 }]} onPress={() => forward(next)}>
-                <SafeText variant="headline" color="onNeutralFill">{button}</SafeText>
+                { backgroundColor: step === 8 ? colors.surfaceAlt : colors.neutralFill, opacity: pressed ? .8 : 1 }]}
+                onPress={() => forward(next)}>
+                <SafeText variant="headline" color={step === 8 ? 'text' : 'onNeutralFill'}>{button}</SafeText>
               </Pressable>
-              <Pressable accessibilityRole="button" style={styles.link} onPress={back}>
+              {step !== 8 && <Pressable accessibilityRole="button" style={styles.link} onPress={back}>
                 <SafeText color="textSecondary">{step === 0 ? 'Maybe later' : 'Back'}</SafeText>
-              </Pressable>
+              </Pressable>}
             </View>
           </ScrollView>
         </View>
       </SafeAreaView>
+      {sharing && <ShareSheet data={data} sites={sites} people={people} close={() => setSharing(false)} />}
     </Modal>
   );
 }
@@ -143,12 +180,12 @@ const styles = StyleSheet.create({
   wrap: { width: '100%', maxWidth: 480, flex: 1 },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
     paddingHorizontal: Spacing.s24, height: Spacing.s64 },
+  headerActions: { flexDirection: 'row', alignItems: 'center' },
   link: { minHeight: Spacing.s48, minWidth: Spacing.s48, alignItems: 'center', justifyContent: 'center' },
   track: { flexDirection: 'row', gap: Spacing.s4, marginHorizontal: Spacing.s24 },
   segment: { flex: 1, height: 3, borderRadius: Radius.pill },
   content: { flexGrow: 1, paddingTop: Spacing.s24, paddingBottom: Spacing.s12 },
   art: { justifyContent: 'center' },
-  hidden: { position: 'absolute', top: 0, left: 0, right: 0, alignItems: 'center', opacity: 0 },
   center: { alignItems: 'center' },
   words: { gap: 14, paddingHorizontal: Spacing.s24, marginVertical: Spacing.s16 },
   text: { textAlign: 'center' },

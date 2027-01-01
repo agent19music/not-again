@@ -45,11 +45,14 @@ export function yearReview(entries: Entry[], year: number, now: number) {
 
 export type Review = ReturnType<typeof yearReview>;
 
-/** Only a public-looking hostname can leave the app after opt-in. Never send a path or a person. */
+/** Only resolve hostnames and recognized place aliases. Never send free text or people. */
 export function faviconDomain(label: string) {
   const name = label.trim().toLowerCase().replace(/^https?:\/\//, '').split(/[/?#]/)[0].replace(/^www\./, '');
+  if (name === 'telegram') return 'telegram.org';
+  if (name === 'ig') return 'instagram.com';
+  if (name === 'yt' || name === 'youtu.be') return 'youtube.com';
   if (name === 'twitter' || name === 'twitter.com') return 'x.com';
-  if (/^(reddit|youtube|x|instagram|tiktok|facebook|tumblr|pinterest|twitch|snapchat)$/.test(name)) {
+  if (/^(reddit|youtube|x|instagram|tiktok|facebook|tumblr|pinterest|twitch|snapchat|threads|onlyfans|fansly|pornhub|xvideos|xhamster|xnxx|redgifs|rule34vault|erome|tnaflix|redtube|youporn|spankbang|tinder|badoo|bumble|discord|patreon)$/.test(name)) {
     return name === 'twitch' ? 'twitch.tv' : name + '.com';
   }
   if (name.length > 253 || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/.test(name)) return null;

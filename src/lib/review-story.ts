@@ -51,9 +51,9 @@ export function story(data: Review) {
       `${weekdays[day]} of ${n} fell on a ${days[day]}.` +
       (weekdays[low] < weekdays[day] ? `\n${days[low]}s had ${entries(weekdays[low])}.` : ''), 'See the hours'],
     ['Time of day', hours.filter(x => x === hours[peak]).length === 1 ? 'Around ' + hour(peak) + '.' : 'Across the day.',
-      `${entries(hours[peak])} fell between ${hour(peak)} and ${hour(peak + 1)}.\nWhat does that hour usually look like?`, 'Show top sites'],
-    ['Top sites', sites.length >= 2 && top * 2 === n ? 'Two sites, half the log.' : plural(sites.length, 'site') + ' logged.',
-      `Your ${sites.length > 1 ? 'top two sites' : 'top site'} appeared in ${top} of ${entries(n)}.\nEach entry counts once.`, 'Show top people'],
+      `${entries(hours[peak])} fell between ${hour(peak)} and ${hour(peak + 1)}.\nWhat does that hour usually look like?`, 'Show top places'],
+    ['Top places', sites.length >= 2 && top * 2 === n ? 'Two places, half the log.' : plural(sites.length, 'place') + ' logged.',
+      `Your ${sites.length > 1 ? 'top two places' : 'top place'} appeared in ${top} of ${entries(n)}.\nEach entry counts once.`, 'Show top people'],
     ['Top people', tied ? 'A shared top spot.' : 'One name stood out.',
       `You added ${plural(people.length, 'name')} across ${entries(tagged)}.\n` +
       (tied ? 'The most frequent names are tied.' : `The first appeared ${plural(people[0]?.count ?? 0, 'time')}.`), 'One last thing'],
