@@ -31,7 +31,7 @@ describe('notification voice inventory', () => {
       ...streakCopyContext(date(1, 0), date(31, 23)),
       quote: DEFAULT_QUOTES.reduce((a, b) => a.length > b.length ? a : b),
     };
-    const known = new Set(['hourCount', 'streakLabel', 'quote']);
+    const known = new Set(['hours', 'hourCount', 'streakLabel', 'quote']);
     for (const template of TEMPLATES) {
       for (const [, key] of `${template.title} ${template.body}`.matchAll(/\{(\w+)\}/g)) {
         assert.ok(known.has(key), `${template.id}: unknown placeholder ${key}`);
